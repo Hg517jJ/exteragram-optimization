@@ -1,0 +1,68 @@
+name: Build exteraGram
+
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: me
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download sources and apply the patch
+        run: |
+          git init -q src && cd src
+          git remote add origin https://github.com/exteraSquad/exteraGram.git
+          git fetch --depth 1 origin b4d852f48f2734a0bee1a74a0939be621612262a
+          git checkout -q FETCH_HEAD
+          git submodule update --init --recursive --depth 1
+          git apply ../me/exteragram-plugins-optimization.patch
+
+      - name: Install Android NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" > /dev/null
+
+      - name: Create keys
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_HASH: ${{ secrets.APP_HASH }}
+        run: |
+          test -n "$APP_ID" -a -n "$APP_HASH" || { echo "Add the APP_ID and APP_HASH secrets"; exit 1; }
+          PASS=$(openssl rand -hex 16)
+          keytool -genkeypair -keystore src/TMessagesProj/config/exteraGram.jks -alias mykey \
+            -keyalg RSA -keysize 2048 -validity 10000 -storepass "$PASS" -keypass "$PASS" -dname "CN=me"
+          cat > src/API_KEYS <<EOF
+          APP_ID = $APP_ID
+          APP_HASH = "$APP_HASH"
+          MAPS_V2_API = none
+          SIGNING_KEY_PASSWORD = $PASS
+          SIGNING_KEY_ALIAS = mykey
+          SIGNING_KEY_STORE_PASSWORD = $PASS
+          EOF
+
+      - name: Build APK
+        working-directory: src
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash ./gradlew :TMessagesProj:assembleFullArm64Debug --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exteraGram-apk
+          path: src/TMessagesProj/build/outputs/apk/**/*.apk
+          if-no-files-found: error
